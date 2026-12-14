@@ -1,0 +1,198 @@
+--- pearl-ns3/ns3/scratch/pbrx-sim.cc	2026-11-20 00:52:30.626598141 +0300
++++ ns-3.38/scratch/pbrx-sim.cc	2026-11-20 02:45:51.969742354 +0300
+@@ -19,8 +19,10 @@
+ static std::vector<Ptr<Node>> g_sensors, g_sinks;
+ static std::vector<AquaSimPbrx*> g_rt;
+ static std::mt19937_64 g_rng;
+-static double g_L = 1250, g_speed = 0, g_tau = 1.0, g_lambda = 1.0, g_T = 12000;
++static double g_Lz = 1250, g_L = 1250, g_speed = 0, g_tau = 1.0, g_lambda = 1.0, g_T = 12000;
+ static std::string g_mob = "static";
++static bool g_fixedSpeed = false, g_zjit = true, g_reflectVel = false;
++static double g_srcMargin = 0, g_e0 = 100.0, g_dt = 10.0;
+ static std::vector<Vector> g_vel;
+ static double g_fnd = -1, g_t10 = -1;
+ static uint32_t g_N = 400;
+@@ -44,7 +46,7 @@
+ 
+ static void Move ()
+ {
+-  double dt = 10.0;
++  double dt = g_dt;
+   std::normal_distribution<double> nd (0, 1);
+   std::uniform_real_distribution<double> ud (0, 1);
+   for (size_t i = 0; i < g_sensors.size (); i++)
+@@ -64,10 +66,13 @@
+         }
+       else if (g_mob == "random")
+         { p.x += g_vel[i].x * dt; p.y += g_vel[i].y * dt; }
++      bool fx = p.x < 0 || p.x > g_L, fy = p.y < 0 || p.y > g_L;
+       for (double *c : {&p.x, &p.y})
+         { if (*c < 0) *c = -*c; if (*c > g_L) *c = 2 * g_L - *c; }
+-      if (g_speed > 0)
+-        p.z = std::min (std::max (p.z + nd (g_rng) * 0.05 * g_speed * dt, 1.0), g_L);
++      if (g_mob == "random" && g_reflectVel)
++        { if (fx) g_vel[i].x = -g_vel[i].x; if (fy) g_vel[i].y = -g_vel[i].y; }   // specular reflection
++      if (g_speed > 0 && g_zjit)
++        p.z = std::min (std::max (p.z + nd (g_rng) * 0.05 * g_speed * dt, 1.0), g_Lz);
+       m->SetPosition (p);
+     }
+   Simulator::Schedule (Seconds (dt), &Move);
+@@ -76,7 +81,13 @@
+ static void Traffic ()
+ {
+   std::vector<uint32_t> alive;
+-  for (uint32_t i = 0; i < g_N; i++) if (!g_rt[i]->Dead ()) alive.push_back (i);
++  for (uint32_t i = 0; i < g_N; i++)
++    {
++      if (g_rt[i]->Dead ()) continue;
++      Vector p = g_sensors[i]->GetObject<MobilityModel> ()->GetPosition ();
++      if (p.x < g_srcMargin || p.x > g_L - g_srcMargin || p.y < g_srcMargin || p.y > g_L - g_srcMargin) continue;
++      alive.push_back (i);
++    }
+   if (!alive.empty ())
+     {
+       std::uniform_int_distribution<size_t> pick (0, alive.size () - 1);
+@@ -128,7 +139,28 @@
+   cmd.AddValue ("near", "RE-PBR/SPRE-PBR link quality decreasing with distance", nearq);
+   cmd.AddValue ("adapt", "PEARL adaptive/triggered hello", adapt);
+   cmd.AddValue ("pess", "PEARL drift-discounted relay-set sizing", pess);
++  double hello = 100, tstart = 100; bool routeFlag = true, fullPhase = false, rankDepth = false; double jitter = 0;
++  cmd.AddValue ("hello", "fixed hello interval (s)", hello);
++  cmd.AddValue ("side", "horizontal side (m)", g_L);
++  cmd.AddValue ("depthMax", "max depth (m)", g_Lz);
++  cmd.AddValue ("fixedSpeed", "all nodes move at exactly --speed", g_fixedSpeed);
++  cmd.AddValue ("zjit", "small vertical jitter when moving", g_zjit);
++  cmd.AddValue ("reflectVel", "random mobility: reverse the velocity at the walls", g_reflectVel);
++  cmd.AddValue ("dt", "mobility update step (s)", g_dt);
++  cmd.AddValue ("e0", "initial energy (J)", g_e0);
++  cmd.AddValue ("srcMargin", "sources at least this far from the side walls", g_srcMargin);
++  cmd.AddValue ("rankDepth", "mode 1: largest depth advance", rankDepth);
++  cmd.AddValue ("jitter", "relative hello jitter", jitter);
++  cmd.AddValue ("fullPhase", "random hello phase over the whole interval", fullPhase);
++  cmd.AddValue ("tstart", "traffic start (s)", tstart);
++  cmd.AddValue ("routeFlag", "use the advertised route bit", routeFlag);
+   cmd.Parse (argc, argv);
++  Config::SetDefault ("ns3::AquaSimPbrx::HelloInterval", DoubleValue (hello));
++  Config::SetDefault ("ns3::AquaSimPbrx::E0", DoubleValue (g_e0));
++  Config::SetDefault ("ns3::AquaSimPbrx::UseRouteFlag", BooleanValue (routeFlag));
++  Config::SetDefault ("ns3::AquaSimPbrx::FullPhase", BooleanValue (fullPhase));
++  Config::SetDefault ("ns3::AquaSimPbrx::RankDepth", BooleanValue (rankDepth));
++  Config::SetDefault ("ns3::AquaSimPbrx::HelloJitter", DoubleValue (jitter));
+   Config::SetDefault ("ns3::AquaSimPbrx::KRel", IntegerValue (kRel));
+   Config::SetDefault ("ns3::AquaSimPbrx::KMin", IntegerValue (kMin));
+   Config::SetDefault ("ns3::AquaSimPbrx::Predict", BooleanValue (predict));
+@@ -154,7 +186,7 @@
+   as.SetRouting ("ns3::AquaSimPbrx", "Mode", IntegerValue (mode),
+                  "Acoustic", BooleanValue (channelType == "acoustic"),
+                  "SigmaD", DoubleValue (sigmaD));
+-  as.SetEnergyModel ("ns3::AquaSimEnergyModel", "InitialEnergy", DoubleValue (100.0),
++  as.SetEnergyModel ("ns3::AquaSimEnergyModel", "InitialEnergy", DoubleValue (g_e0),
+                      "TxPower", DoubleValue (2.0), "RxPower", DoubleValue (erx),
+                      "IdlePower", DoubleValue (0.0));
+ 
+@@ -165,9 +197,9 @@
+   mob.Install (sinkNodes);
+   for (uint32_t i = 0; i < g_N; i++)
+     {
+-      double px = uL (g_rng), py = uL (g_rng), pz = uL (g_rng);   // explicit draw order (x, y, z)
++      double px = uL (g_rng), py = uL (g_rng), pz = u01 (g_rng) * g_Lz;   // explicit draw order (x, y, z)
+       sensors.Get (i)->GetObject<MobilityModel> ()->SetPosition (Vector (px, py, pz));
+-      double ang = u01 (g_rng) * 2 * M_PI, sp = u01 (g_rng) * g_speed;
++      double ang = u01 (g_rng) * 2 * M_PI, sp = (g_fixedSpeed ? 1.0 : u01 (g_rng)) * g_speed;
+       g_vel.push_back (Vector (sp * std::cos (ang), sp * std::sin (ang), 0));
+       g_sensors.push_back (sensors.Get (i));
+     }
+@@ -208,7 +240,7 @@
+       g_mea.scale = g_speed / vmax;
+     }
+   Simulator::Schedule (Seconds (10), &Move);
+-  Simulator::Schedule (Seconds (100), &Traffic);
++  Simulator::Schedule (Seconds (tstart), &Traffic);
+   Simulator::Schedule (Seconds (10), &Monitor);
+   if (mode == 4)
+     {
+@@ -220,7 +252,7 @@
+   Simulator::Run ();
+   double t = Simulator::Now ().GetSeconds ();
+   double used = 0;
+-  for (uint32_t i = 0; i < g_N; i++) used += 100.0 - std::max (0.0, g_rt[i]->ResidualEnergy ());
++  for (uint32_t i = 0; i < g_N; i++) used += g_e0 - std::max (0.0, g_rt[i]->ResidualEnergy ());
+   const char *names[] = {"DBR", "RE-PBR", "SPRE-PBR", "SPRE-PBR-near", "APCDBRP", "PEARL"};
+   double pdr = AquaSimPbrx::s_gen ? (double) AquaSimPbrx::s_deliv / AquaSimPbrx::s_gen : 0;
+   printf ("{\"proto\":\"%s\",\"seed\":%d,\"channel\":\"%s\",\"mobility\":\"%s\",\"speed\":%.2f,"
+--- pearl-ns3/ns3/src/aqua-sim-ng/model/aqua-sim-routing-pbrx.cc	2026-11-20 00:52:30.627931905 +0300
++++ ns-3.38/src/aqua-sim-ng/model/aqua-sim-routing-pbrx.cc	2026-11-20 02:45:51.968731031 +0300
+@@ -141,6 +141,10 @@
+     .AddAttribute ("HelloMax", "PEARL max hello (s)", DoubleValue (200), MakeDoubleAccessor (&AquaSimPbrx::m_helloMax), MakeDoubleChecker<double> ())
+     .AddAttribute ("DriftTol", "PEARL drift tolerance (m)", DoubleValue (40), MakeDoubleAccessor (&AquaSimPbrx::m_driftTol), MakeDoubleChecker<double> ())
+     .AddAttribute ("Predict", "PEARL drift/link prediction on", BooleanValue (true), MakeBooleanAccessor (&AquaSimPbrx::m_predict), MakeBooleanChecker ())
++    .AddAttribute ("RankDepth", "RE-PBR (mode 1): pick the largest depth advance instead of the route cost", BooleanValue (false), MakeBooleanAccessor (&AquaSimPbrx::m_rankDepth), MakeBooleanChecker ())
++    .AddAttribute ("HelloJitter", "Relative hello jitter (uniform +-)", DoubleValue (0.0), MakeDoubleAccessor (&AquaSimPbrx::m_jitter), MakeDoubleChecker<double> ())
++    .AddAttribute ("FullPhase", "First hello at a uniform time in [0, HelloInterval] instead of [0, 10] s", BooleanValue (false), MakeBooleanAccessor (&AquaSimPbrx::m_fullPhase), MakeBooleanChecker ())
++    .AddAttribute ("UseRouteFlag", "Exclude neighbours that advertise no route (route bit)", BooleanValue (true), MakeBooleanAccessor (&AquaSimPbrx::m_useOk), MakeBooleanChecker ())
+     .AddAttribute ("Near", "RE-PBR/SPRE-PBR: link quality decreases with distance (cost term d/dmax instead of 1-d/dmax)", BooleanValue (false), MakeBooleanAccessor (&AquaSimPbrx::m_near), MakeBooleanChecker ())
+     .AddAttribute ("TrafficAware", "PEARL: stretch the hello interval (x2 per idle period, up to IdleMax) while no data is heard",
+                    BooleanValue (false), MakeBooleanAccessor (&AquaSimPbrx::m_trafficAware), MakeBooleanChecker ())
+@@ -219,7 +223,7 @@
+   m_lastHelloE = m_e0;
+   if (m_mode == 0 || m_mode == 4) return;              // DBR: no hello; APCDBRP: beacon flood
+   if (isSink) { Simulator::Schedule (Seconds (m_uni->GetValue (0, 10)), &AquaSimPbrx::SendHello, this); return; }
+-  ScheduleHello (m_uni->GetValue (0, 10));
++  ScheduleHello (m_uni->GetValue (0, m_fullPhase ? m_helloInt : 10.0));
+ }
+ 
+ void AquaSimPbrx::GenData ()
+@@ -290,7 +294,7 @@
+   Transmit (h, m_isSink ? 16 : bytes, m_R);
+   if (!m_isSink) { s_hello++; m_lastHelloE = ResidualEnergy (); m_lastOk = HasRoute (); }
+   if (m_isSink) Simulator::Schedule (Seconds (next), &AquaSimPbrx::SendHello, this);
+-  else ScheduleHello (next);
++  else ScheduleHello (m_jitter > 0 ? next * m_uni->GetValue (1 - m_jitter, 1 + m_jitter) : next);
+ }
+ 
+ double AquaSimPbrx::NextHelloInterval ()
+@@ -426,7 +430,7 @@
+   for (auto &x : cands)
+     {
+       uint16_t j = std::get<0> (x);
+-      if (std::get<1> (x) < my && std::get<2> (x) <= m_R && (j >= N || std::get<4> (x))
++      if (std::get<1> (x) < my && std::get<2> (x) <= m_R && (j >= N || std::get<4> (x) || !m_useOk)
+           && !m_pend.excl.count (j))
+         up.push_back (x);
+     }
+@@ -455,6 +459,12 @@
+       std::vector<size_t> order (up.size ());
+       for (size_t k = 0; k < order.size (); k++) order[k] = k;
+       std::sort (order.begin (), order.end (), [&] (size_t a, size_t b) { return cost[a] < cost[b]; });
++      if (m_mode == 1 && m_rankDepth)
++        {
++          size_t b = 0;
++          for (size_t q = 1; q < up.size (); q++) if (std::get<1> (up[q]) < std::get<1> (up[b])) b = q;
++          h.relays.push_back (std::get<0> (up[b])); return true;
++        }
+       if (m_mode == 1) { h.relays.push_back (std::get<0> (up[order[0]])); return true; }
+       size_t OC = std::min<size_t> (up.size (), 4);
+       std::vector<size_t> oc;
+@@ -537,7 +547,8 @@
+           if (getenv ("PBRX_DBG"))
+             {
+               int n = 0, sh = 0, shok = 0, shin = 0; double now = Simulator::Now ().GetSeconds ();
+-              for (auto &e : m_nit) { n++; if (e.second.depth < Depth ()) { sh++; if (e.second.ok) shok++; if (e.second.dist <= m_R) shin++; } }
++              double amin = 1e9, ivs = 0; for (auto &e : m_nit) { n++; if (e.second.depth < Depth ()) { sh++; if (e.second.ok) shok++; if (e.second.dist <= m_R) shin++; if (now - e.second.t < amin) { amin = now - e.second.t; ivs = e.second.ival; } } }
++              fprintf (stderr, "AGE amin=%.1f ival=%.1f\n", amin, ivs);
+               fprintf (stderr, "VOID t=%.0f node=%u z=%.0f nit=%d shallower=%d ok=%d inR=%d attempt=%d\n", now, m_index, Depth (), n, sh, shok, shin, m_pend.attempt);
+             }
+           Simulator::Schedule (Seconds (0), &AquaSimPbrx::TrySend, this);
+--- pearl-ns3/ns3/src/aqua-sim-ng/model/aqua-sim-routing-pbrx.h	2026-11-20 00:52:30.631646354 +0300
++++ ns-3.38/src/aqua-sim-ng/model/aqua-sim-routing-pbrx.h	2026-11-20 02:45:51.967661614 +0300
+@@ -123,6 +123,10 @@
+   int m_mode;
+   double m_R, m_helloInt, m_retime, m_slot, m_tPkt, m_sigmaD, m_txPowerW, m_e0;
+   bool m_acoustic, m_predict = true, m_adapt = true, m_pessimistic = false;
++  bool m_useOk = true;
++  bool m_fullPhase = false;
++  bool m_rankDepth = false;
++  double m_jitter = 0.0;
+   bool m_near = false;   // RE-PBR/SPRE-PBR: link-quality term decreasing with distance (faithful to the triangle metric)
+   double m_SL, m_freq, m_rate;
+   uint32_t m_dataBytes, m_helloBytes, m_ackBytes, m_ctrlBytes;

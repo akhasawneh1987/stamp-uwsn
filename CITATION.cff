@@ -1,0 +1,11 @@
+cff-version: 1.2.0
+message: "If you use this code or data, please cite it as below."
+title: "STAMP: model code and simulation data"
+authors:
+  - family-names: Khasawneh
+    given-names: Ahmad M.
+    affiliation: "Philadelphia University, Amman, Jordan"
+version: 1.0.0
+doi: 10.5281/zenodo.25071799
+date-released: 2026-12-11
+license: MIT
